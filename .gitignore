@@ -1,0 +1,14 @@
+# Runtime data stays on the broadcaster's computer
+/data/
+arena-*.json
+*.tmp
+*.log
+.env*
+*.local
+*.cookie*
+*.exe
+/BiliArena
+/dist/
+.DS_Store
+.idea/
+.vscode/
