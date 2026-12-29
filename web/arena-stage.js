@@ -26,6 +26,7 @@
           </svg>
           <span class="oct-level-text">1 级及以上</span>
         </div>
+        <span class="oct-limit">每日限中 1 次</span>
       </div>
       <div class="oct-ring">
         <svg viewBox="0 0 180 180" aria-hidden="true">
@@ -56,6 +57,17 @@
         <div class="oct-list"></div>
         <div class="oct-exit" hidden><small>本轮出局</small><strong></strong></div>
       </div>
+      <div class="oct-entrance" hidden>
+        <div class="oct-sigil" aria-hidden="true">
+          <svg viewBox="0 0 80 80" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="5">
+            <path class="oct-warn" d="M40 9 74 69H6ZM40 29V49M40 55V61"/>
+            <path class="oct-crown" d="M8 24 28 36 40 12 52 36 72 24 64 57H16ZM18 66H62"/>
+          </svg>
+        </div>
+        <strong class="oct-intro-name"></strong>
+        <span class="oct-intro-line"></span>
+        <b class="oct-intro-rate">主播胜率 50%</b>
+      </div>
       <div class="oct-trophy" hidden>
         <svg class="oct-award" viewBox="0 0 88 80" fill="none" stroke="currentColor" stroke-width="5" aria-hidden="true">
           <path d="M22 10H66V28C66 46 53 55 44 55C35 55 22 46 22 28ZM44 55V70M29 72H59M21 17H7V23Q7 41 26 42M67 17H81V23Q81 41 62 42"/>
@@ -63,13 +75,13 @@
         </svg>
         <strong class="oct-victor"></strong>
         <span class="oct-victor-id" hidden></span>
-        <div class="oct-win-odds"><span>开打时胜率</span><strong class="oct-win-rate"></strong></div>
+        <div class="oct-win-odds"><span class="oct-rate-label">开打时胜率</span><strong class="oct-win-rate"></strong></div>
         <span class="oct-round-note"></span>
       </div>
-      <div class="oct-foot"><div class="oct-fan">每轮抽选</div><div class="oct-number">1 人</div></div>`;
+      <div class="oct-foot"><div class="oct-fan">每轮名额</div><div class="oct-number">1 人</div></div>`;
     const el = key => root.querySelector('.oct-'+key);
     const nodes = {};
-    for (const k of ['counter','check','ring-label','cage-progress','kicker','word','cap','page','empty','status','hint','list','exit','trophy','victor','round-note','level-text','win-rate']) nodes[k]=el(k);
+    for (const k of ['counter','check','ring-label','cage-progress','kicker','word','cap','page','empty','status','hint','list','exit','trophy','victor','round-note','level-text','win-rate','rate-label','entrance','intro-name','intro-line','intro-rate']) nodes[k]=el(k);
     let s=null,healthy=true,lastFrame='',lastRoster='',lastRound='',pageStart=0,distinguish=[];
     function suffixes(players){
       const byName=new Map(),byTail=new Map();
@@ -78,10 +90,11 @@
         byName.set(name,(byName.get(name)||0)+1);
         byTail.set(key,(byTail.get(key)||0)+1);
       }
-      return players.map(({name,uid},idx)=>{
+      return players.map(({name,uid,host},idx)=>{
+        if(host)return '';
         if(byName.get(name)===1)return '';
         const tail=uid.slice(-4);
-        return uid.length>4 && byTail.get(name+'#'+tail)===1?'尾号 '+tail:'报名号 '+(idx+1);
+        return uid.length>4 && byTail.get(name+'#'+tail)===1?'尾号 '+tail:'报名号 '+(idx+(players[0]?.host?0:1));
       });
     }
     function list(indices, selected=-1) {
@@ -93,7 +106,8 @@
         const row=document.createElement('div');
         row.className='oct-person'+(i===selected?' chosen':'');
         const pl=s.players[i],name=document.createElement('span');
-        name.textContent=pl.name;
+        name.textContent=pl.host?'♛ '+pl.name:pl.name;
+        if(pl.host)row.classList.add('oct-host');
         const units=Array.from(pl.name).reduce((n,c)=>n+(/^[\x20-\x7e]$/.test(c)?.58:1),0);
         name.style.fontSize=Math.max(18,Math.min(23,Math.floor(169/units)))+'px';
         const chance=document.createElement('b');
@@ -107,7 +121,7 @@
           extra.className='oct-track';
           extra.setAttribute('aria-hidden','true');
           const bar=document.createElement('i');
-          bar.style.width=(100*pl.weight/s.totalWeight)+'%';
+          bar.style.width=(pl.host?50:100*pl.weight/s.totalWeight)+'%';
           extra.appendChild(bar);
         }
         row.append(name,extra,chance);
@@ -118,35 +132,48 @@
     function tick() {
       if (!s || root.hidden) return;
       const now=Date.now(),p=phase(s,now),total=s.players.length;
-      const pages=Math.max(1,Math.ceil(total/6));
+      const host=ArenaClient.hasHost(s),viewers=ArenaClient.viewerCount(s);
+      const perPage=host?5:6;
+      const pages=Math.max(1,Math.ceil(viewers/perPage));
       const page=Math.floor(Math.max(0,now-pageStart)/cycle)%pages;
-      const rolling=p==='drawing',done=p==='result',started=p==='open';
+      const rolling=p==='drawing',done=p==='result',started=p==='open',choosing=p==='choosing';
+      const elapsed=now-s.startedAt;
+      const intro=choosing?'choose':started&&host&&elapsed<3000?(elapsed<1150?'warm':'enter'):'';
       const n=s.order.length;
       const spot=s.effect==='spotlight';
       const pct=rolling?Math.max(0,Math.min(1,(now-s.drawnAt)/(s.revealAt-s.drawnAt))):0;
-      const playing=rolling?(spot?n:alive(n,pct)):total;
+      const playing=rolling?(spot?n:alive(n,pct)):viewers;
       const step=rolling ? (spot?Math.floor(34*(1-(1-pct)**2)):Math.floor(pct*58)) : 0;
-      const key=[s.version,p,rolling?step:page,playing,healthy,s.connected].join(':');
+      const key=[s.version,p,intro,rolling?step:page,playing,healthy,s.connected].join(':');
       if(key===lastFrame) return;
       lastFrame=key;
       root.dataset.phase=p;
       root.dataset.effect=s.effect;
-      nodes.counter.hidden=done;
-      nodes.check.style.display=done?'block':'none';
+      if(root.dataset.intro!==intro)root.dataset.intro=intro;
+      nodes.entrance.hidden=!intro;
+      nodes.counter.hidden=done||choosing;
+      nodes.check.style.display=done||choosing?'block':'none';
       nodes.check.removeAttribute('hidden');
       nodes.trophy.hidden=!done;
       nodes.empty.hidden=!!total;
       nodes.list.hidden=!total;
       nodes.exit.hidden=true;
-      nodes['cage-progress'].style.strokeDashoffset=String(done?0:100*(1-pct));
+      nodes['cage-progress'].style.strokeDashoffset=String(done||choosing?0:100*(1-pct));
       label(nodes.counter,playing);
       nodes.counter.style.fontSize= Math.min(66,Math.floor(185/Math.max(1,String(playing).length)))+'px';
-      label(nodes['ring-label'], done?'本轮选中':rolling&&!spot?'还剩':'已报名');
+      label(nodes['ring-label'],choosing?'主播获胜':done?(ArenaClient.hostWon(s)?'主播点选':host?'击败主播':'本轮选中'):rolling&&!spot?'还剩':'已报名');
       const available=healthy && s.connected==='connected';
       // Eligibility belongs to the room, so it stays visible through every round phase.
       label(nodes['level-text'],(s.minMedalLevel||1)+' 级及以上');
+      if(intro){
+        label(nodes['intro-name'],intro==='warm'?'主播正在':'耐肘王');
+        label(nodes['intro-line'],choosing?'赢下了乱斗！':intro==='warm'?'热身……':'加入了战斗！');
+        label(nodes['intro-rate'],choosing?'等待主播点选':'主播胜率 50%');
+        return;
+      }
       if(done) {
-        const idx=s.order[n-1],win=s.players[idx];
+        const idx=ArenaClient.recipientIndex(s),win=s.players[idx];
+        label(nodes['rate-label'],host?'开打时乱斗胜率':'开打时胜率');
         label(nodes.victor,win.name);
         label(nodes['win-rate'],ArenaClient.odds(win,s.totalWeight));
         const detail=el('victor-id');
@@ -191,15 +218,17 @@
       label(nodes.kicker,!available?'弹幕未连接':started?'弹幕发送':'开场后发');
       label(nodes.word,s.keyword);
       nodes.word.style.fontSize=(len<=3?37:len<=4?32:len<=6?26:21)+'px';
-      label(nodes.cap,'本轮胜率');
+      label(nodes.cap,host?'乱斗胜率':'本轮胜率');
       label(nodes.page,pages>1?(page+1)+'/'+pages:'');
       if(!total) {
         label(nodes.status,started?'虚位以待':'等待开场');
         label(nodes.hint,started?'每人可报名一次':'主播手动开打');
         list([]);
       } else {
-        const start=page*6;
-        list(Array.from({length:Math.min(6,total-start)},(_,i)=>i+start));
+        const start=page*perPage+Number(host);
+        const indices=Array.from({length:Math.min(perPage,total-start)},(_,i)=>i+start);
+        if(host)indices.unshift(0);
+        list(indices);
       }
     }
     const timer=setInterval(tick,75);

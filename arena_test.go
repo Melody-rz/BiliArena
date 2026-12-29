@@ -105,7 +105,7 @@ func TestArenaRound(t *testing.T) {
 	if len(a.arena.players) > 0 || a.arena.round != 2 {
 		t.Fatal("old roster in new round")
 	}
-	arenaChat(a, 8, "进笼")
+	arenaChat(a, 18, "进笼")
 	arenaDo(t, a, "draw")
 	if a.arena.revealAt != a.arena.drawnAt || a.arena.order[0] != 0 {
 		t.Fatal("one entrant should win immediately")

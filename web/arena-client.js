@@ -60,15 +60,22 @@
   function phase(s, now = Date.now()) {
     if (s.open) return 'open';
     if (!s.order.length) return 'idle';
-    return now < s.revealAt ? 'drawing' : 'result';
+    if (now < s.revealAt) return 'drawing';
+    return hostWon(s) && !s.recipient ? 'choosing' : 'result';
   }
+  const hasHost = s => !!s.players[0]?.host;
+  const hostWon = s => !!s.players[s.order.at(-1)]?.host;
+  const viewerCount = s => s.players.length - Number(hasHost(s));
+  const canRedraw = s => !hostWon(s) && s.order.length > 1 + Number(hasHost(s));
+  const recipientIndex = s => s.players.findIndex(p => p.uid === s.recipient);
   // Only round the displayed percentage. The draw uses integer weights.
   function odds(player, total) {
+    if (player?.host) return '50%';
     if (!player?.weight || !total || player.weight > total) return '—';
     const pct = player.weight * 100 / total;
     if (pct < .01) return '<0.01%';
     if (pct < 100 && pct >= 99.995) return '>99.99%';
     return Number(pct.toFixed(2)) + '%';
   }
-  window.ArenaClient = {watch, phase, odds};
+  window.ArenaClient = {watch, phase, odds, hasHost, hostWon, viewerCount, canRedraw, recipientIndex};
 })();

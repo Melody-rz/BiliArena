@@ -119,3 +119,30 @@ dialog p{color:#c3cdd4;margin:12px 0 24px;overflow-wrap:anywhere}
   .connection{font-size:12px}.hero{gap:9px}.actions button{padding-inline:10px;font-size:15px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+#hostToggle{width:100%;margin-top:15px;display:flex;align-items:center;gap:12px;padding:12px 15px;border:1px solid #40494e;background:#20272b;border-radius:9px;text-align:left;color:#dce3e7}
+#hostToggle b{display:block;font-size:16px}
+#hostToggle small{display:block;color:var(--dim);font-size:13px;font-weight:500;white-space:normal}
+#hostState{margin-left:auto;font-size:13px}
+#hostToggle>i{display:block;flex:none;width:40px;border-radius:18px;padding:3px;background:#586268}
+#hostToggle>i::before{content:"";display:block;width:16px;height:16px;border-radius:50%;background:#f5f8fa;transition:transform .18s}
+#hostToggle[aria-pressed=true]{border-color:var(--lime);color:var(--lime);background:#272e1e}
+#hostToggle[aria-pressed=true]>i{background:var(--lime)}
+#hostToggle[aria-pressed=true]>i::before{transform:translateX(18px);background:#151a10}
+#hostToggle:disabled{opacity:.84}
+#roster .host{grid-column:1/-1}
+#roster .host i{color:var(--lime);font-size:23px}
+#roster .host b{color:var(--lime)}
+#findViewer{display:block;width:100%;margin:12px 0 6px;background:var(--bg);border:1px solid #46545b;border-radius:8px;padding:9px 12px}
+#noMatch{padding:18px 0;text-align:center;color:var(--dim)}
+#roster .choose{font-size:14px;padding:0 13px;min-height:38px}
+body[data-phase=choosing] #roster{grid-template-columns:minmax(0,1fr)}
+body[data-phase=choosing] .config{display:none}
+body[data-phase=choosing] .hero{border-bottom:none}
+@media(max-width:430px){
+  #hostToggle{gap:8px;padding:10px 9px}
+  #hostToggle svg{display:none}
+  #hostToggle small{font-size:12px}
+  body[data-phase=choosing] #roster li>i{display:none}
+  #roster .choose{padding:0 10px}
+}

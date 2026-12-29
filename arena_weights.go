@@ -7,19 +7,32 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 const (
 	arenaMedalMin = 1
 	arenaBase     = 4
-	arenaCap      = 12
+	arenaCap      = 60
+	maxMisses     = 14
+	ledgerSchema  = 2
 )
 
-// Only the state needed for the next draw is persistent. A room may use
-// the same local application as another room without sharing its scores.
+// Beijing uses UTC+8. Shifting its calendar back five hours keeps a
+// broadcast crossing midnight on the same day until 05:00.
+var beijing = time.FixedZone("Beijing", 8*60*60)
+
+func arenaDay(now time.Time) string {
+	return now.In(beijing).Add(-5 * time.Hour).Format(time.DateOnly)
+}
+func nextReset(now time.Time) int64 {
+	y, m, d := now.In(beijing).Add(-5 * time.Hour).Date()
+	return time.Date(y, m, d+1, 5, 0, 0, 0, beijing).UnixMilli()
+}
+
 type arenaScore struct {
-	Weight  int  `json:"weight"`
-	WonLast bool `json:"wonLast"`
+	Misses int    `json:"misses"`
+	WonDay string `json:"wonDay,omitempty"`
 }
 type arenaLedger struct {
 	Schema   int                   `json:"schema"`
@@ -41,47 +54,73 @@ func (a *App) loadArenaLedger() (arenaLedger, error) {
 	}
 	b, err := os.ReadFile(a.arenaLedgerPath(room))
 	if errors.Is(err, os.ErrNotExist) {
-		return arenaLedger{Schema: 1, Room: room, Accounts: make(map[string]arenaScore)}, nil
+		return arenaLedger{Schema: ledgerSchema, Room: room, Accounts: make(map[string]arenaScore)}, nil
 	}
-	var ledger arenaLedger
 	bad := errors.New("无法读取本房间的权重记录，已停止报名并保留原文件")
-	if err != nil || json.Unmarshal(b, &ledger) != nil || ledger.Schema != 1 || ledger.Room != room || ledger.Accounts == nil {
+	var disk struct {
+		Schema   int   `json:"schema"`
+		Room     int64 `json:"roomId"`
+		Accounts map[string]struct {
+			Weight  int    `json:"weight"`
+			WonLast bool   `json:"wonLast"`
+			Misses  *int   `json:"misses"`
+			WonDay  string `json:"wonDay"`
+		} `json:"accounts"`
+	}
+	if err != nil || json.Unmarshal(b, &disk) != nil || (disk.Schema != 1 && disk.Schema != ledgerSchema) || disk.Room != room || disk.Accounts == nil {
 		return arenaLedger{}, bad
 	}
-	for id, score := range ledger.Accounts {
+	ledger := arenaLedger{Schema: ledgerSchema, Room: room, Accounts: make(map[string]arenaScore, len(disk.Accounts))}
+	for id, row := range disk.Accounts {
 		uid, parseErr := strconv.ParseInt(id, 10, 64)
-		if parseErr != nil || uid <= 0 || strconv.FormatInt(uid, 10) != id || score.Weight < 1 || score.Weight > arenaCap || (score.WonLast && score.Weight > 2) {
+		if parseErr != nil || uid <= 0 || strconv.FormatInt(uid, 10) != id {
 			return arenaLedger{}, bad
 		}
+		if disk.Schema == 1 {
+			// v1 stored no win date or streak. Infer only points above base.
+			if row.Weight < 1 || row.Weight > 12 || (row.WonLast && row.Weight > 2) {
+				return arenaLedger{}, bad
+			}
+			ledger.Accounts[id] = arenaScore{Misses: max(0, row.Weight-arenaBase)}
+			continue
+		}
+		if row.Misses == nil || *row.Misses < 0 || *row.Misses > maxMisses {
+			return arenaLedger{}, bad
+		}
+		if row.WonDay != "" {
+			if _, err := time.Parse(time.DateOnly, row.WonDay); err != nil || *row.Misses != 0 {
+				return arenaLedger{}, bad
+			}
+		}
+		ledger.Accounts[id] = arenaScore{Misses: *row.Misses, WonDay: row.WonDay}
 	}
 	return ledger, nil
 }
-func (l arenaLedger) score(id string) arenaScore {
-	if s, ok := l.Accounts[id]; ok {
-		return s
-	}
-	return arenaScore{Weight: arenaBase}
-}
-func (s arenaScore) after(won bool) arenaScore {
-	if won {
-		if s.WonLast {
-			return arenaScore{Weight: 1, WonLast: true}
-		}
-		return arenaScore{Weight: 2, WonLast: true}
-	}
-	return arenaScore{Weight: min(s.Weight+1, arenaCap)}
+
+func (s arenaScore) weight() int {
+	steps := min(s.Misses, 5)
+	return min(arenaCap, arenaBase+steps*(steps+1)/2+5*(s.Misses-steps))
 }
 
-// Each redraw is a replacement of this round's settlement computed from
-// the immutable starting ledger. Skipped winners retain their prior score.
-func (g *arenaGame) settlement() arenaLedger {
-	next := arenaLedger{Schema: 1, Room: g.initial.Room, Accounts: make(map[string]arenaScore, len(g.initial.Accounts)+len(g.players))}
+func (s arenaScore) after(won bool, day string) arenaScore {
+	if won {
+		return arenaScore{WonDay: day}
+	}
+	return arenaScore{Misses: min(maxMisses, s.Misses+1)}
+}
+
+// A redraw replaces the last settlement using the immutable starting
+// ledger. The host and any skipped winners do not earn or spend points.
+func (g *arenaGame) settlement(day string) arenaLedger {
+	next := arenaLedger{Schema: ledgerSchema, Room: g.initial.Room, Accounts: make(map[string]arenaScore, len(g.initial.Accounts)+len(g.players))}
 	for id, s := range g.initial.Accounts {
 		next.Accounts[id] = s
 	}
-	for j, i := range g.order {
-		id := g.players[i].UID
-		next.Accounts[id] = g.initial.score(id).after(j == len(g.order)-1)
+	for _, i := range g.order {
+		player := g.players[i]
+		if !player.Host {
+			next.Accounts[player.UID] = g.initial.Accounts[player.UID].after(player.UID == g.recipient, day)
+		}
 	}
 	return next
 }

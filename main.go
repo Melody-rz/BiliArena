@@ -23,6 +23,8 @@ import (
 var ui embed.FS
 
 type App struct {
+	random                    io.Reader
+	clock                     func() time.Time
 	mu                        sync.RWMutex
 	arena                     arenaGame
 	dataDir, runtimeID        string
@@ -41,6 +43,8 @@ func newApp(dir string) *App {
 		panic(err)
 	}
 	a := &App{
+		random:  rand.Reader,
+		clock:   time.Now,
 		dataDir: dir, runtimeID: hex.EncodeToString(id[:]),
 		connectionStatus: "disconnected",
 		listeners:        make(map[chan struct{}]struct{}),
