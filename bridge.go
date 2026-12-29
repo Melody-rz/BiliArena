@@ -61,7 +61,7 @@ func (a *App) consume(s snapshot, initial bool) {
 			changed = true
 		}
 		a.room, a.resolvedRoomID, a.anchorUID = room, s.Resolved, s.Anchor
-		if !initial && s.Message != nil && a.arena.accept(*s.Message, s.Anchor) {
+		if !initial && s.Message != nil && a.arena.accept(*s.Message, s.Anchor, a.clock()) {
 			changed = true
 		}
 	}

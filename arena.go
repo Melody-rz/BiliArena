@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"mime"
@@ -26,6 +27,7 @@ type arenaPrefs struct {
 }
 
 type arenaPlayer struct {
+	Host       bool   `json:"host,omitempty"`
 	UID        string `json:"uid"`
 	Name       string `json:"name"`
 	Weight     int    `json:"weight"`
@@ -33,6 +35,10 @@ type arenaPlayer struct {
 }
 
 type arenaGame struct {
+	recipient  string
+	limited    map[int64]bool
+	limitUntil int64
+	anchor     int64
 	arenaPrefs
 	version, step uint64
 	round         int
@@ -52,6 +58,8 @@ type arenaGame struct {
 }
 
 type arenaAction struct {
+	Host    bool   `json:"host"`
+	UID     string `json:"uid"`
 	Action  string `json:"action"`
 	Token   string `json:"token"`
 	Keyword string `json:"keyword"`
@@ -59,6 +67,10 @@ type arenaAction struct {
 }
 
 type arenaView struct {
+	Recipient  string `json:"recipient"`
+	StartedAt  int64  `json:"startedAt"`
+	Limited    int    `json:"limited"`
+	LimitUntil int64  `json:"limitUntil"`
 	arenaPrefs
 	Runtime       string        `json:"runtime"`
 	Version       uint64        `json:"version"`
@@ -104,6 +116,7 @@ func (a *App) arenaView() arenaView {
 	defer a.mu.RUnlock()
 	g := &a.arena
 	return arenaView{
+		Recipient: g.recipient, StartedAt: g.started, Limited: len(g.limited), LimitUntil: g.limitUntil,
 		arenaPrefs: g.arenaPrefs, Runtime: a.runtimeID, Version: g.version, Token: g.token(a.runtimeID),
 		Round: g.round, Open: g.open, Room: a.room, Connected: a.connectionStatus, Group: a.group, QueuePort: a.queuePort,
 		Players: append([]arenaPlayer{}, g.players...), Order: append([]int{}, g.order...), Previous: append([]int{}, g.previous...),
@@ -130,14 +143,27 @@ func (g *arenaGame) checkRoom(room string) {
 }
 
 // The return value means visible state changed, not necessarily an admission.
-func (g *arenaGame) accept(msg ChatMessage, anchorUID int64) bool {
-	if !g.open || msg.Manual || msg.UID <= 0 || g.joined[msg.UID] ||
+func (g *arenaGame) accept(msg ChatMessage, anchorUID int64, now time.Time) bool {
+	if !g.open || msg.Manual || msg.UID <= 0 || msg.UID == anchorUID || msg.UID == g.anchor || g.joined[msg.UID] ||
 		msg.ReceivedAt < g.started || strings.TrimSpace(msg.Text) != g.Keyword {
 		return false
 	}
 	name := strings.TrimSpace(msg.Username)
 	if name == "" {
 		return false
+	}
+	id := strconv.FormatInt(msg.UID, 10)
+	score := g.initial.Accounts[id]
+	if now.UnixMilli() >= g.limitUntil && len(g.limited) > 0 {
+		clear(g.limited)
+	}
+	if score.WonDay != "" && score.WonDay == arenaDay(now) {
+		if g.limited[msg.UID] {
+			return false
+		}
+		g.limitUntil = nextReset(now)
+		g.limited[msg.UID] = true
+		return true
 	}
 	if !g.eligible(msg, anchorUID) {
 		if g.unverified[msg.UID] {
@@ -149,15 +175,26 @@ func (g *arenaGame) accept(msg ChatMessage, anchorUID int64) bool {
 	}
 	delete(g.unverified, msg.UID)
 	g.joined[msg.UID] = true
-	id := strconv.FormatInt(msg.UID, 10)
-	weight := g.initial.score(id).Weight
+	weight := score.weight()
+	// The host gets one ticket per audience ticket. All views and the
+	// actual draw use this same denominator, including after a redraw.
+	if g.hasHost() {
+		g.players[0].Weight += weight
+		g.total += int64(weight)
+	}
 	g.total += int64(weight)
 	g.players = append(g.players, arenaPlayer{UID: id, Name: name, Weight: weight, MedalLevel: msg.MedalLevel})
 	g.version++
 	return true
 }
 
-func (g *arenaGame) pick(now int64) error {
+func (g *arenaGame) hasHost() bool { return len(g.players) > 0 && g.players[0].Host }
+func (g *arenaGame) hostWon() bool {
+	return len(g.order) > 0 && g.players[g.order[len(g.order)-1]].Host
+}
+func (g *arenaGame) pending() bool { return g.hostWon() && g.recipient == "" }
+
+func (g *arenaGame) pick(now int64, random io.Reader) error {
 	excluded := make(map[int]bool, len(g.previous)+1)
 	prev := append([]int(nil), g.previous...)
 	if len(g.order) > 0 {
@@ -172,17 +209,22 @@ func (g *arenaGame) pick(now int64) error {
 			pool = append(pool, i)
 		}
 	}
-	if len(pool) == 0 {
-		return errors.New("没有可抽选的报名者")
-	}
 	var total int64
 	for _, idx := range pool {
-		total += int64(g.players[idx].Weight)
+		if !g.players[idx].Host {
+			total += int64(g.players[idx].Weight)
+		}
 	}
 	if total <= 0 {
-		return errors.New("报名权重异常，名单已保留")
+		return errors.New("至少需要一位符合条件的观众")
 	}
-	ticket, err := rand.Int(rand.Reader, big.NewInt(total))
+	if g.hasHost() {
+		// Do not mutate the live roster until the replacement is durable.
+		g.players = append([]arenaPlayer(nil), g.players...)
+		g.players[0].Weight = int(total)
+		total *= 2
+	}
+	ticket, err := rand.Int(random, big.NewInt(total))
 	if err != nil {
 		return errors.New("随机抽取失败，名单已保留")
 	}
@@ -193,7 +235,7 @@ func (g *arenaGame) pick(now int64) error {
 	last := len(pool) - 1
 	pool[slot], pool[last] = pool[last], pool[slot]
 	for i := last - 1; i > 0; i-- {
-		j, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		j, err := rand.Int(random, big.NewInt(int64(i+1)))
 		if err != nil {
 			return errors.New("随机抽取失败，名单已保留")
 		}
@@ -201,6 +243,10 @@ func (g *arenaGame) pick(now int64) error {
 		pool[i], pool[n] = pool[n], pool[i]
 	}
 	g.previous, g.order = prev, pool
+	g.recipient = ""
+	if !g.hostWon() {
+		g.recipient = g.players[pool[last]].UID
+	}
 	g.total = total
 	g.open = false
 	g.drawnAt, g.revealAt = now, now
@@ -214,12 +260,16 @@ func (a *App) changeArena(cmd arenaAction) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	g := a.arena
-	now := time.Now().UnixMilli()
+	instant := a.clock()
+	now := instant.UnixMilli()
 	if cmd.Token != g.token(a.runtimeID) {
 		return errors.New("这一轮已更新，请查看最新结果")
 	}
 	if now < g.revealAt {
 		return errors.New("正在揭晓，请稍等")
+	}
+	if g.pending() && cmd.Action != "choose" && cmd.Action != "reset" {
+		return errors.New("请先点选一位观众，或取消本轮")
 	}
 	switch cmd.Action {
 	case "start":
@@ -242,6 +292,14 @@ func (a *App) changeArena(cmd arenaAction) error {
 		}
 		g.reset()
 		g.initial = ledger
+		g.limited = make(map[int64]bool)
+		g.anchor = a.anchorUID
+		if cmd.Host {
+			if g.anchor <= 0 {
+				return errors.New("尚未获取主播身份，请重连直播间再下场")
+			}
+			g.players = []arenaPlayer{{UID: "host", Name: "耐肘王", Host: true}}
+		}
 		g.unverified = make(map[int64]bool)
 		g.Keyword = k
 		g.Effect = cmd.Effect
@@ -254,19 +312,42 @@ func (a *App) changeArena(cmd arenaAction) error {
 		if cmd.Action == "draw" && !g.open {
 			return errors.New("尚未开始报名或本轮已经开打")
 		}
-		if cmd.Action == "redraw" && (g.open || len(g.order) < 2) {
+		if cmd.Action == "redraw" && (g.open || g.hostWon() || len(g.order) < 2 || (g.hasHost() && len(g.order) < 3)) {
 			return errors.New("本轮没有其他可重抽的人")
 		}
-		if err := g.pick(now); err != nil {
+		if err := g.pick(now, a.random); err != nil {
 			return err
 		}
-		if err := writeJSONAtomic(a.arenaLedgerPath(g.initial.Room), g.settlement()); err != nil {
-			return errors.New("本机权重保存失败，未提交本次抽选，请检查可用空间后重试")
+		if g.pending() && len(g.previous) > 0 {
+			// A previous viewer result is now void. Restore it even if
+			// the app closes before the host confirms a new recipient.
+			if err := writeJSONAtomic(a.arenaLedgerPath(g.initial.Room), g.initial); err != nil {
+				return errors.New("无法撤销上次结算，已保留原结果")
+			}
+		}
+	case "choose":
+		if !g.pending() {
+			return errors.New("当前无需主播点选")
+		}
+		for _, i := range g.order {
+			p := g.players[i]
+			if !p.Host && p.UID == cmd.UID {
+				g.recipient = p.UID
+				break
+			}
+		}
+		if g.recipient == "" {
+			return errors.New("请从本轮有效观众中选择")
 		}
 	case "reset":
 		g.reset()
 	default:
 		return errors.New("未知操作")
+	}
+	if (cmd.Action == "draw" || cmd.Action == "redraw" || cmd.Action == "choose") && g.recipient != "" {
+		if err := writeJSONAtomic(a.arenaLedgerPath(g.initial.Room), g.settlement(arenaDay(instant))); err != nil {
+			return errors.New("本机权重保存失败，未提交本次结果，请检查可用空间后重试")
+		}
 	}
 	if g.arenaPrefs != a.arena.arenaPrefs {
 		// Preferences and room-specific scores have separate files.

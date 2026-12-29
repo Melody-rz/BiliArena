@@ -2,7 +2,8 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const label = (id,text) => {if ($(id).textContent!==String(text)) $(id).textContent=String(text);};
-  const phase = ArenaClient.phase;
+  const {phase,hasHost,hostWon,viewerCount,canRedraw,recipientIndex} = ArenaClient;
+  let enterHost=false;
   const stage = ArenaStage.mount($('arena-preview'));
   const scale = () => {
     $('arena-preview').style.transform='scale('+($('screen').getBoundingClientRect().width/192)+')';
@@ -28,12 +29,25 @@
       box.showModal();
     });
   }
+  function filterViewers() {
+    const query=$('findViewer').value.trim().toLowerCase();
+    let found=false;
+    for(const row of $('roster').children){
+      row.hidden=!row.dataset.identity.includes(query);
+      if(!row.hidden) found=true;
+    }
+    $('noMatch').hidden=found;
+  }
+  $('findViewer').addEventListener('input',filterViewers);
   function showList(s,p) {
     const n=s.players.length, rolling=p==='drawing', done=p==='result';
     const key=[s.runtime,s.round,s.version,p].join('.');
     if(lastRoster===key)return;
     lastRoster=key;
-    const winner=done?s.order.at(-1):-1;
+    const choosing=p==='choosing',winner=done?recipientIndex(s):-1;
+    $('findViewer').hidden=!choosing;
+    $('noMatch').hidden=true;
+    if(!choosing)$('findViewer').value='';
     const prev=new Set(s.previous);
     const frag=document.createDocumentFragment();
     const limit=$('roster').children.length;
@@ -47,15 +61,17 @@
       }
     }
     const ids=Array.from({length:appendOnly?n-limit:n},(_,i)=>i+(appendOnly?limit:0));
-    if(done){ids.splice(ids.indexOf(winner),1);ids.unshift(winner);}
+    if(done){ids.splice(ids.indexOf(winner),1);ids.splice(Number(hasHost(s)),0,winner);}
     for(const i of ids){
       const pl=s.players[i],row=document.createElement('li');
+      if(choosing&&(pl.host||prev.has(i)))continue;
       const avatar=document.createElement('i'),copy=document.createElement('span');
       const name=document.createElement('b'),uid=document.createElement('small'),mark=document.createElement('em');
       avatar.textContent=Array.from(pl.name)[0]||'·';
       avatar.setAttribute('aria-hidden','true');
       name.textContent=pl.name;
-      uid.textContent=demo?'模拟观众':'UID '+pl.uid;
+      uid.textContent=pl.host?'主播':(demo?'模拟 ':'')+'UID '+pl.uid;
+      if(pl.host){avatar.textContent='♛';row.className='host';}
       copy.append(name,uid);
       if(prev.has(i)){row.className='out';mark.textContent='已跳过';}
       else {
@@ -63,20 +79,32 @@
         rate.className='chance';
         rate.textContent=ArenaClient.odds(pl,s.totalWeight);
         if(i===winner) row.className='winner';
-        detail.textContent=(i===winner?'已选中 · ':'')+'权重 '+pl.weight;
+        detail.textContent=pl.host?'固定胜率':(i===winner?'已选中 · ':'')+'权重 '+pl.weight;
         mark.append(rate,detail);
       }
       row.append(avatar,copy,mark);
+      if(choosing){
+        row.dataset.identity=(pl.name+' '+pl.uid).toLowerCase();
+        const btn=document.createElement('button');
+        btn.className='primary choose';
+        btn.textContent='选他';
+        btn.setAttribute('aria-label','点选 '+pl.name+'，UID '+pl.uid);
+        btn.type='button';
+        btn.onclick=()=>act('choose',pl);
+        row.appendChild(btn);
+      }
       frag.appendChild(row);
     }
     if(appendOnly) $('roster').appendChild(frag);
     else $('roster').replaceChildren(frag);
     $('roster').dataset.key=s.runtime+'/'+s.round+'/'+p;
-    if(done) $('roster').scrollTop=0;
+    if(done||choosing) $('roster').scrollTop=0;
+    if(choosing)filterViewers();
     $('blank').hidden=n>0;
     label('blankText',p==='open'?'等待观众发「'+s.keyword+'」报名':'开始报名后，观众的昵称会出现在这里');
-    label('count',n+' 人');
-    label('odds',n?(rolling||done?'开打时胜率':'实时胜率')+' · 总权重 '+s.totalWeight:'每个账号限报一次');
+    label('count',choosing?(s.order.length-1)+' 人可选':viewerCount(s)+' 位观众'+(hasHost(s)?' + 主播':''));
+    const oddsLabel=rolling||done||choosing?'开打时胜率':'实时胜率';
+    label('odds',n?oddsLabel+(hasHost(s)?' · 仅限乱斗':' · 总权重 '+s.totalWeight):'每日限中 1 次');
   }
   function updateStage() {
     const s=local();
@@ -88,17 +116,20 @@
     const s=local();
     if (!s) return;
     const now=Date.now(),p=phase(s,now),drawing=p==='drawing',done=p==='result';
-    const n=s.players.length, hasLive=!!demo||healthy;
-    const step=[s.runtime,s.token].join(':');
+    const n=s.players.length,hasLive=!!demo||healthy,choosing=p==='choosing';
+    const limited=now<s.limitUntil?s.limited:0;
+    const finished=demo&&done&&viewerCount(s)===1;
+    const step=[s.runtime,s.token,done].join(':');
     if(step!==lastStep){
       $('keyword').value=s.keyword;
       $('effect').value=s.effect;
+      enterHost=(p==='open'||drawing||choosing)&&hasHost(s);
       lastStep=step;
     }
     const pct=drawing?Math.min(1,Math.max(0,(now-s.drawnAt)/(s.revealAt-s.drawnAt))):0;
     if(drawing) $('progress').firstElementChild.style.width=(pct*100)+'%';
-    const current=drawing&&s.effect==='knockout'?ArenaStage.alive(s.order.length,pct):done?1:n;
-    const stamp=[s.runtime,s.version,p,s.connected,current,healthy,busy].join('/');
+    const current=drawing&&s.effect==='knockout'?ArenaStage.alive(s.order.length,pct):done?1:viewerCount(s);
+    const stamp=[s.runtime,s.version,p,s.connected,current,healthy,busy,limited].join('/');
     if (!force && lastRender===stamp) return;
     lastRender=stamp;
     document.body.dataset.phase=p;
@@ -108,47 +139,62 @@
     $('connection').classList.toggle('ok',!!demo||healthy&&connected);
     label('connectionText',status);
     $('trialNotice').hidden=!demo;
+    if(demo)$('trialNotice').querySelector('span').textContent='本页演示 · '+viewerCount(s)+' 位模拟观众，不会进入直播画面';
     $('settings').hidden=!!demo||!s.queuePort;
     if(s.queuePort) $('settings').href='http://127.0.0.1:'+s.queuePort+'/control';
-    $('demo').hidden=!!demo||p==='open'||drawing;
+    $('demo').hidden=!!demo||p==='open'||drawing||choosing;
     $('demo').disabled=busy;
     label('monitorName',demo?'演示画面':'直播侧栏');
     label('round','第 '+String(p==='idle'?s.round+1:s.round).padStart(2,'0')+' 轮');
-    label('phase',{idle:'待开始',open:'报名中',drawing:'已锁定',result:'已选中'}[p]);
-    label('emblemNumber',current);
+    label('phase',{idle:'待开始',open:'报名中',drawing:'已锁定',choosing:'待点选',result:'已选中'}[p]);
+    label('emblemNumber',choosing?s.order.length-1:current);
     $('emblemNumber').style.fontSize=current>=10000?'22px':current>=1000?'26px':current>=100?'31px':'';
-    label('emblemUnit',done?'已选中':drawing&&s.effect==='knockout'?'还剩':'已报名');
+    label('emblemUnit',choosing?'可点选':done?'已选中':drawing&&s.effect==='knockout'?'还剩':'已报名');
     const canEdit=(done||p==='idle') && !busy;
     $('keyword').disabled=$('effect').disabled=!canEdit;
-    $('secondary').hidden=p!=='open'&&!done;
-    $('secondary').disabled=busy||!hasLive||done&&s.order.length<=1;
+    $('hostToggle').disabled=!canEdit;
+    $('hostToggle').hidden=choosing;
+    $('hostToggle').setAttribute('aria-pressed',String(enterHost));
+    label('hostState',done?(enterHost?'下轮开启':'下轮关闭'):(enterHost?'开启':'关闭'));
+    $('secondary').hidden=p!=='open'&&!choosing&&!(done&&canRedraw(s));
+    $('secondary').disabled=busy||!hasLive;
     $('progress').hidden=!drawing;
     let title='',explain='',action='',note='',allow=true;
     if(p==='idle'){
       title=connected?'准备开场':'等待连接直播间';
       explain=connected?'佩戴本直播间 1 级及以上粉丝团灯牌，发「'+($('keyword').value.trim()||'口令')+'」报名。':s.queuePort?'请启动 BiliQueue 并连接直播间，也可以先点「试一轮」。':'当前为离线模式，点「试一轮」体验抽选。';
       action='开始报名';
-      note='人数不限，每个账号一次。你点「开打」后按权重抽 1 人。';
+      note=enterHost?'主播固定 50% 胜率，获胜后由你手动点选一名观众。':'每位观众每日限中 1 次，北京时间 05:00 重置。';
       allow=connected&&inputValid();
     }else if(p==='open'){
       title='弹幕发「'+s.keyword+'」';
-      explain='需本直播间 1 级及以上粉丝团灯牌。'+(n?'点「开打」锁定胜率，抽选 1 人。':'等第一位观众报名后就能开打。');
+      explain='需本直播间 1 级及以上粉丝团灯牌。'+(viewerCount(s)?'开打时锁定乱斗胜率。':'等待第一位观众报名。');
       action='开打';
       label('secondary','取消本轮');
-      allow=n>0;
-      note=!connected?'弹幕已断开，现有名单已保留。重连后可继续报名。':s.unverified?'有 '+s.unverified+' 人暂未核验到粉丝团灯牌，佩戴本直播间的灯牌后可重发口令。':'报名时胜率实时更新。先后顺序和礼物不影响胜率。';
+      allow=viewerCount(s)>0;
+      const notices=[];
+      if(!connected)notices.push('弹幕断开，现有名单已保留。');
+      if(limited)notices.push(limited+' 人今日已中奖，05:00 恢复资格。');
+      if(s.unverified)notices.push(s.unverified+' 人暂未核验到灯牌，佩戴后可重发。');
+      note=notices.join(' ')||(hasHost(s)?'耐肘王获胜后，由你点选一名观众。':'报名时胜率实时更新，先后顺序和礼物不影响胜率。');
     }else if(drawing){
       title=s.effect==='spotlight'?'正在点名':'最后一人';
       explain='名单已锁定，本次共 '+s.order.length+' 人参与。';
       action='正在揭晓…';allow=false;
       note='结果已抽出，刷新页面不会重新抽取。';
+    }else if(choosing){
+      title='耐肘王赢了！';
+      explain='从本轮名单中点选一位观众，确认后送出帮帮名额。';
+      action='去点选观众';
+      label('secondary','取消本轮');
+      note='未确认前不结算。可搜索昵称或 UID，重名时请核对 UID。';
     }else {
-      const winner=s.players[s.order.at(-1)];
+      const winner=s.players[recipientIndex(s)];
       title=winner.name;
-      explain=(demo?'模拟观众':'UID '+winner.uid)+' · '+s.order.length+' 人参选 · 开打时胜率 '+ArenaClient.odds(winner,s.totalWeight);
-      action='下一轮报名';
-      label('secondary',s.order.length>1?'重抽':'无人可重抽');
-      note=!connected?'请先恢复直播间连接再开始下一轮。':s.order.length>1?'重抽会跳过本轮已经选中的人。下一轮使用新名单。':'本轮没有其他可选的人，下一轮会重新报名。';
+      explain=(hostWon(s)?'主播点选':hasHost(s)?'击败了耐肘王':'本轮中选')+' · UID '+winner.uid+' · 乱斗胜率 '+ArenaClient.odds(winner,s.totalWeight);
+      action=finished?'重新试玩':'下一轮报名';
+      label('secondary','重抽');
+      note=finished?'模拟观众均已中奖，可重新开始。':!connected?'请先恢复直播间连接。':canRedraw(s)?'重抽会撤销本次结算并跳过已选中的人。':'已确认本轮名额，可开始下一轮报名。';
       allow=connected&&inputValid();
     }
     if(canEdit&&!inputValid())note='报名口令需要 1 至 8 个字，请勿输入空格。';
@@ -171,63 +217,35 @@
   setInterval(()=>drawUI(),90);
   $('keyword').addEventListener('input',()=>drawUI(true));
 
-  // Trial rounds are browser-local, never posted to the live API.
-  const trialNames=['北辰','一把就睡','小橘子','半杯柠檬水','山海有归期','夜航星','Breeze_26','咕咕游戏中','月落星河','藏在云里的猫'];
-  function trialStart(s,keyword,effect){
-    const initial=[9,4,12,4,4,4,4,4,2,1];
-    const players=trialNames.map((name,i)=>{
-      const pl={name,uid:String(i+1),weight:initial[i],wonLast:initial[i]<4,medalLevel:i+1};
-      if(!s?.order?.length)return pl;
-      const before=s.players[i];
-      if(s.previous.includes(i))return {...before};
-      const wonLast=s.order.at(-1)===i;
-      return {...before,wonLast,weight:wonLast?(before.wonLast?1:2):Math.min(before.weight+1,12)};
-    });
-    return {runtime:'trial',version:(s?.version||0)+1,token:String((s?.version||0)+1),
-      group:actual.group,connected:'connected',round:(s?.round||0)+1,open:true,order:[],previous:[],
-      players,totalWeight:players.reduce((sum,pl)=>sum+pl.weight,0),minMedalLevel:1,unverified:0,
-      keyword,effect,drawnAt:0,revealAt:0};
-  }
-  function trialRandom(limit) {
-    const cap=Math.floor(4294967296/limit)*limit;
-    let x;do {x=crypto.getRandomValues(new Uint32Array(1))[0];}while(x>=cap);
-    return x%limit;
-  }
-  function trialDraw(s) {
-    const previous=s.order.length?[...s.previous,s.order.at(-1)]:[];
-    const order=s.players.map((_,i)=>i).filter(i=>!previous.includes(i));
-    const totalWeight=order.reduce((sum,i)=>sum+s.players[i].weight,0);
-    let ticket=trialRandom(totalWeight);
-    const winner=order.findIndex(i=>(ticket-=s.players[i].weight)<0);
-    order.push(order.splice(winner,1)[0]);
-    for(let i=order.length-2;i>0;i--){
-      const j=trialRandom(i+1);[order[i],order[j]]=[order[j],order[i]];
-    }
-    const drawnAt=Date.now();
-    return {...s,order,previous,totalWeight,open:false,drawnAt,revealAt:drawnAt+(order.length>1?5000:0),version:s.version+1,token:String(s.version+1)};
-  }
+  $('hostToggle').onclick=()=>{
+    enterHost=!enterHost;
+    drawUI(true);
+  };
   function leaveDemo(){
     demo=null;lastStep='';lastRoster='';warn('');updateStage();drawUI(true);link.refresh();
   }
   $('demo').onclick=()=>{
     if(!actual||busy)return;
     warn('');
-    demo=trialStart(null,inputValid()?$('keyword').value.trim():actual.keyword,$('effect').value);
+    demo=ArenaTrial.start(null,{keyword:inputValid()?$('keyword').value.trim():actual.keyword,effect:$('effect').value,host:enterHost},actual.group);
     updateStage();drawUI(true);
   };
   $('leaveDemo').onclick=leaveDemo;
-  async function act(action) {
+  async function act(action,player) {
     if(busy||!local())return;
     const s=local();
-    const options=action==='start'?{keyword:$('keyword').value.trim(),effect:$('effect').value}:{};
+    const options=action==='start'?{keyword:$('keyword').value.trim(),effect:$('effect').value,host:enterHost}
+      :action==='choose'?{uid:player.uid}:{};
     busy=true;warn('');drawUI(true);
     try{
-      if(action==='reset' && s.players.length && !await confirmAction('取消本轮报名？','本轮报名名单将清空，参与者权重不变。','取消本轮'))return;
+      if(action==='choose' && !await confirmAction('确认点选？','将本轮名额给「'+player.name+'」 · UID '+player.uid+'。确认后将计入每日限额。','确认点选'))return;
+      if(action==='reset' && s.players.length && !await confirmAction('取消本轮？','本轮报名名单将清空，参与者权重不变。','取消本轮'))return;
       if(action==='redraw' && !demo && !await confirmAction('确认重抽？','跳过「'+s.players[s.order.at(-1)].name+'」，从剩余 '+(s.order.length-1)+' 人中重新抽选。','重抽'))return;
       if(local().token!==s.token||local().runtime!==s.runtime)throw new Error('本轮状态已变化，请核对后再操作。');
       if(demo){
-        if(action==='start') demo=trialStart(demo,options.keyword,options.effect);
-        else if(action==='draw'||action==='redraw')demo=trialDraw(demo);
+        if(action==='start') demo=ArenaTrial.start(viewerCount(demo)===1?null:demo,options,actual.group);
+        else if(action==='draw'||action==='redraw')demo=ArenaTrial.draw(demo);
+        else if(action==='choose')demo=ArenaTrial.choose(demo,player.uid);
         else {leaveDemo();return;}
         updateStage();
       }else{
@@ -241,6 +259,11 @@
   $('primary').onclick=()=>{
     const p=phase(local());
     if(p==='drawing')return;
+    if(p==='choosing'){
+      $('findViewer').focus();
+      $('findViewer').scrollIntoView({block:'center'});
+      return;
+    }
     act(p==='open'?'draw':'start');
   };
   $('secondary').onclick=()=>act(phase(local())==='result'?'redraw':'reset');

@@ -98,30 +98,22 @@ func TestArenaAllWeightedTickets(t *testing.T) {
 }
 
 func TestArenaScoreProgression(t *testing.T) {
-	s := arenaLedger{}.score("123")
-	if s.Weight != 4 {
-		t.Fatal("first draw")
-	}
-	for i := 1; i <= 15; i++ {
-		s = s.after(false)
-		if s.Weight != min(4+i, 12) || s.WonLast {
-			t.Fatal("miss", i, s)
+	s := arenaScore{}
+	for step, w := range []int{4, 5, 7, 10, 14, 19, 24, 29, 34, 39, 44, 49, 54, 59, 60, 60, 60} {
+		if s.weight() != w || s.Misses != min(step, 14) {
+			t.Fatal(step, s)
 		}
+		s = s.after(false, "")
 	}
-	for _, tc := range []struct {
-		won    bool
-		weight int
-	}{{true, 2}, {true, 1}, {true, 1}, {false, 2}, {false, 3}, {false, 4}, {true, 2}, {false, 3}, {true, 2}} {
-		s = s.after(tc.won)
-		if s.Weight != tc.weight || s.WonLast != tc.won {
-			t.Fatal(tc, s)
-		}
+	winner := s.after(true, "2026-12-29")
+	if winner.weight() != 4 || winner.WonDay != "2026-12-29" || winner.after(false, "").weight() != 5 {
+		t.Fatal(winner)
 	}
 }
 
 func TestArenaRedrawAndRestart(t *testing.T) {
 	a := arenaFixture(t)
-	start := arenaLedger{Schema: 1, Room: 123, Accounts: map[string]arenaScore{"1": {12, false}, "2": {9, false}, "3": {2, true}, "4": {1, true}, "999": {10, false}}}
+	start := arenaLedger{Schema: ledgerSchema, Room: 123, Accounts: map[string]arenaScore{"1": {Misses: 8}, "2": {Misses: 5}, "3": {WonDay: "2024-05-01"}, "999": {Misses: 7}}}
 	path := a.arenaLedgerPath(123)
 	if err := writeJSONAtomic(path, start); err != nil {
 		t.Fatal(err)
@@ -131,7 +123,7 @@ func TestArenaRedrawAndRestart(t *testing.T) {
 		arenaChat(a, i, "进笼")
 	}
 	v := a.arenaView()
-	if v.TotalWeight != 48 || v.Players[0].Weight != 12 || v.Players[3].Weight != 1 {
+	if v.TotalWeight != 85 || v.Players[0].Weight != 34 || v.Players[3].Weight != 4 {
 		t.Fatal("wrong denominator")
 	}
 	for run := 0; run < 3; run++ {
@@ -153,16 +145,16 @@ func TestArenaRedrawAndRestart(t *testing.T) {
 		total := int64(0)
 		win := v.Order[len(v.Order)-1]
 		for i, p := range v.Players {
-			want := start.score(p.UID)
+			want := start.Accounts[p.UID]
 			if !skip[i] {
-				total += int64(want.Weight)
-				want = want.after(i == win)
+				total += int64(want.weight())
+				want = want.after(i == win, arenaDay(a.clock()))
 			}
-			if ledger.score(p.UID) != want {
-				t.Fatalf("redraw credited twice, %d: %v vs %v", i, ledger.score(p.UID), want)
+			if ledger.Accounts[p.UID] != want {
+				t.Fatalf("redraw credited twice, %d: %v vs %v", i, ledger.Accounts[p.UID], want)
 			}
 		}
-		if v.TotalWeight != total || ledger.score("999") != start.score("999") {
+		if v.TotalWeight != total || ledger.Accounts["999"] != start.Accounts["999"] {
 			t.Fatal("skip or nonparticipant")
 		}
 	}
@@ -184,9 +176,17 @@ func TestArenaRedrawAndRestart(t *testing.T) {
 	}
 	for i := int64(1); i <= 10; i++ {
 		feedChat(b, ChatMessage{UID: i, Username: fmt.Sprintf("新昵称%d", i), Text: "进笼", MedalRoomID: 123, MedalLevel: 1})
-		if b.arena.players[i-1].Weight != stored.score(strconv.FormatInt(i, 10)).Weight {
+		record := stored.Accounts[strconv.FormatInt(i, 10)]
+		if record.WonDay == arenaDay(b.clock()) {
+			if !b.arena.limited[i] || b.arena.joined[i] {
+				t.Fatal("daily limit lost")
+			}
+		} else if !b.arena.joined[i] || b.arena.players[len(b.arena.players)-1].Weight != record.weight() {
 			t.Fatal("restart lost score")
 		}
+	}
+	if len(b.arena.players) != 9 || len(b.arena.limited) != 1 {
+		t.Fatal("only the last award should count")
 	}
 	arenaDo(t, b, "reset")
 	if after, _ := b.loadArenaLedger(); !reflect.DeepEqual(after, stored) {

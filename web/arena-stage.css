@@ -4,7 +4,7 @@ body.overlay{margin:0;overflow:hidden;background:transparent}
 .oct-stage {
   --lime:#dafa42; --ink:#101315; --panel:#1b2025; --line:#353d43; --quiet:#b6c1c9;
   width:192px;height:1080px;position:relative;isolation:isolate;flex:none;overflow:hidden;
-  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:84px 108px 190px 123px 473px 102px;
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:84px 132px 190px 123px 473px 78px;
   background:var(--ink);color:#f7f9fa;font:700 24px/1.25 "Microsoft YaHei",sans-serif;
   letter-spacing:0;text-align:center;text-shadow:none;box-sizing:border-box;font-variant-numeric:tabular-nums;
 }
@@ -70,8 +70,33 @@ body.overlay{margin:0;overflow:hidden;background:transparent}
 .oct-stage[data-phase="result"] .oct-check{animation:oct-show .32s ease-out}
 .oct-foot {border-top:3px solid #3d454c;background:var(--panel);display:flex;align-items:center;flex-direction:column;justify-content:center;padding:0 8px}
 .oct-fan {width:100%;margin:0 auto 3px;line-height:30px;font-size:22px;letter-spacing:2px;text-indent:2px;color:#dce4ea;
-  background:linear-gradient(90deg,transparent,#64717b) left center/43px 1px no-repeat,linear-gradient(90deg,#64717b,transparent) right center/43px 1px no-repeat}
+  background:linear-gradient(90deg,transparent,#64717b) left center/31px 1px no-repeat,linear-gradient(90deg,#64717b,transparent) right center/31px 1px no-repeat}
 .oct-number {color:var(--lime);letter-spacing:.4px;font:700 30px/38px Arial,sans-serif}
 @keyframes oct-enter {from{opacity:.88;transform:translateY(5px)}}
 @keyframes oct-show {from{opacity:.15;transform:translateY(16px) scale(.91)} to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){.oct-stage *{animation:none!important;transition:none!important}}
+
+.oct-limit{font-size:18px;color:#dce4ea;line-height:23px}
+.oct-person.oct-host:not(.chosen){background:linear-gradient(90deg,#dafa4217,transparent);color:var(--lime)}
+.oct-stage:not([data-intro=""]) .oct-call,.oct-stage:not([data-intro=""]) .oct-contest{visibility:hidden}
+.oct-entrance{position:absolute;grid-area:4/1/6/2;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:11px;overflow:hidden;background:radial-gradient(ellipse 160px 210px at 50% 39%,#2b3523,transparent),var(--ink)}
+.oct-entrance::before,.oct-entrance::after{content:"";position:absolute;left:18px;right:18px;height:6px;top:24px;background:repeating-linear-gradient(115deg,var(--lime) 0 5px,transparent 5px 10px)}
+.oct-entrance::after{top:auto;bottom:24px}
+.oct-sigil{width:98px;height:98px;color:var(--lime);position:relative;display:grid;place-items:center;margin-bottom:28px}
+.oct-sigil svg{width:85px;height:85px}
+.oct-intro-name{color:var(--lime);font-size:39px;font-weight:900}
+.oct-intro-line{font-size:26px}
+.oct-intro-rate{font-size:20px;line-height:40px;background:var(--lime);color:var(--ink);margin-top:22px;border-radius:5px;padding-inline:10px}
+.oct-warn,.oct-stage[data-intro=warm] .oct-crown{display:none}
+.oct-stage[data-intro=warm] .oct-warn{display:block}
+@media(prefers-reduced-motion:no-preference){
+  .oct-stage[data-intro=warm] .oct-cage-ticks{animation:oct-warm 1.15s ease-out}
+  .oct-stage[data-intro=warm] .oct-sigil{animation:oct-alert .32s ease-in-out 3}
+  .oct-stage[data-intro=enter] .oct-sigil,.oct-stage[data-intro=enter] .oct-intro-name{animation:oct-drop .5s ease-out}
+  .oct-stage[data-intro=enter] .oct-sigil::before,.oct-stage[data-intro=enter] .oct-sigil::after{content:"";position:absolute;inset:0;border-radius:50%;border:3px solid var(--lime);opacity:0;animation:oct-ripple .9s .22s ease-out}
+  .oct-stage[data-intro=enter] .oct-sigil::after{animation-delay:.45s}
+}
+@keyframes oct-warm{50%{stroke-dashoffset:-130;stroke-width:8}100%{stroke-dashoffset:-269}}
+@keyframes oct-alert{30%{transform:rotate(-5deg)}70%{transform:rotate(5deg)}}
+@keyframes oct-drop{0%{opacity:0;transform:translateY(-42px) scale(1.4)}55%{transform:translateY(5px) scale(.94)}100%{transform:none}}
+@keyframes oct-ripple{0%{opacity:.85;transform:scale(.6)}100%{opacity:0;transform:scale(2.3)}}
